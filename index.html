@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>OpenWrt 智能边缘管理面板</title>
+    <script src="https://cdn.jsdelivr.net/npm/vue@3/dist/vue.global.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-100 text-gray-800">
+    <div id="app" class="flex h-screen overflow-hidden">
+        <div class="w-64 bg-slate-900 text-white flex flex-col">
+            <div class="p-5 text-xl font-bold border-b border-slate-700 tracking-wider text-cyan-400">OpenWrt Gateway</div>
+            <nav class="flex-1 p-4 space-y-2">
+                <button @click="currentTab = 'monitor'" :class="['w-full text-left px-4 py-3 rounded transition', currentTab === 'monitor' ? 'bg-cyan-600 text-white' : 'hover:bg-slate-800 text-slate-300']">
+                    📊 流量实时监控
+                </button>
+                <button @click="currentTab = 'firewall'" :class="['w-full text-left px-4 py-3 rounded transition', currentTab === 'firewall' ? 'bg-cyan-600 text-white' : 'hover:bg-slate-800 text-slate-300']">
+                    🛡️ 防火墙规则配置
+                </button>
+            </nav>
+            <div class="p-4 border-t border-slate-700 text-xs text-slate-500">Status: Running (WSL/VMware)</div>
+        </div>
+
+        <div class="flex-1 flex flex-col overflow-y-auto">
+            <header class="bg-white shadow px-8 py-4 flex justify-between items-center">
+                <h1 class="text-xl font-semibold text-gray-700">{{ currentTab === 'monitor' ? '实时流量统计' : '高级访问控制策略' }}</h1>
+            </header>
+
+            <main class="p-8 flex-1">
+                <div v-show="currentTab === 'monitor'" class="space-y-6">
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div class="bg-white p-6 rounded-lg shadow-sm border-l-4 border-blue-500">
+                            <div class="text-sm font-medium text-gray-500 uppercase">累计接收 (Inbound)</div>
+                            <div class="mt-2 text-3xl font-semibold text-gray-900">{{ formatBytes(rawStats.inbound_bytes) }}</div>
+                            <div class="text-xs text-gray-400 mt-1">数据包总数: {{ rawStats.inbound_pkts }}</div>
+                        </div>
+                        <div class="bg-white p-6 rounded-lg shadow-sm border-l-4 border-emerald-500">
+                            <div class="text-sm font-medium text-gray-500 uppercase">累计发送 (Outbound)</div>
+                            <div class="mt-2 text-3xl font-semibold text-gray-900">{{ formatBytes(rawStats.outbound_bytes) }}</div>
+                            <div class="text-xs text-gray-400 mt-1">数据包总数: {{ rawStats.outbound_pkts }}</div>
+                        </div>
+                    </div>
+                    <div class="bg-white p-6 rounded-lg shadow-sm">
+                        <h3 class="text-md font-bold mb-4 text-gray-600">实时速率走势图 (单位: KB/s)</h3>
+                        <div id="trafficChart" class="w-full h-80"></div>
+                    </div>
+                </div>
+
+                <div v-show="currentTab === 'firewall'" class="grid grid-cols-1 xl:grid-cols-3 gap-8">
+                    <div class="bg-white p-6 rounded-lg shadow-sm h-fit">
+                        <h3 class="text-lg font-bold mb-4 text-gray-700 border-b pb-2">新建防火墙规则</h3>
+                        <div class="space-y-4">
+                            <div>
+                                <label class="block text-sm font-medium text-gray-600">传输层协议</label>
+                                <select v-model="fwForm.protocol" class="mt-1 block w-full rounded border-gray-300 bg-gray-50 p-2 border focus:ring-2 focus:ring-cyan-500">
+                                    <option value="all">ALL (全部)</option>
+                                    <option value="tcp">TCP</option>
+                                    <option value="udp">UDP</option>
+                                    <option value="icmp">ICMP</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-sm font-medium text-gray-600">源 IP 地址 / 网段</label>
+                                <input type="text" v-model="fwForm.src" placeholder="例如: 192.168.1.100 或 0.0.0.0/0" class="mt-1 block w-full rounded border-gray-300 bg-gray-50 p-2 border">
+                            </div>
+                            <div>
+                                <label class="block text-sm font-medium text-gray-600">目的 IP 地址</label>
+                                <input type="text" v-model="fwForm.dst" placeholder="可选，例如: 192.168.60.254" class="mt-1 block w-full rounded border-gray-300 bg-gray-50 p-2 border">
+                            </div>
+                            <div v-if="fwForm.protocol === 'tcp' || fwForm.protocol === 'udp'">
+                                <label class="block text-sm font-medium text-gray-600">目标端口</label>
+                                <input type="text" v-model="fwForm.dport" placeholder="例如: 80, 22, 443" class="mt-1 block w-full rounded border-gray-300 bg-gray-50 p-2 border">
+                            </div>
+                            <div>
+                                <label class="block text-sm font-medium text-gray-600">过滤动作 (Action)</label>
+                                <select v-model="fwForm.action" class="mt-1 block w-full rounded border-gray-300 bg-gray-50 p-2 border font-bold text-red-600">
+                                    <option value="DROP">DROP (直接丢弃拒绝)</option>
+                                    <option value="ACCEPT">ACCEPT (允许通过)</option>
+                                    <option value="REJECT">REJECT (拒绝并回应)</option>
+                                </select>
+                            </div>
+                            <button @click="submitRule" class="w-full bg-cyan-600 hover:bg-cyan-700 text-white font-medium py-2.5 rounded transition shadow-sm">
+                                🚀 应用防火墙规则
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="bg-white p-6 rounded-lg shadow-sm xl:col-span-2">
+                        <div class="flex justify-between items-center mb-4 border-b pb-2">
+                            <h3 class="text-lg font-bold text-gray-700">INPUT 链当前生效策略</h3>
+                            <button @click="fetchRules" class="text-sm text-cyan-600 hover:underline">🔄 刷新列表</button>
+                        </div>
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-left text-sm border-collapse">
+                                <thead>
+                                    <tr class="bg-gray-100 text-gray-600 uppercase text-xs font-semibold">
+                                        <th class="p-3 border-b">行号</th>
+                                        <th class="p-3 border-b">动作</th>
+                                        <th class="p-3 border-b">协议</th>
+                                        <th class="p-3 border-b">源地址</th>
+                                        <th class="p-3 border-b">目的地址</th>
+                                        <th class="p-3 border-b">附加选项</th>
+                                        <th class="p-3 border-b text-center">操作</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr v-for="rule in fwRules" :key="rule.num" class="hover:bg-gray-50 border-b border-gray-100">
+                                        <td class="p-3 font-mono text-gray-400">{{ rule.num }}</td>
+                                        <td class="p-3">
+                                            <span :class="['px-2 py-1 rounded text-xs font-bold', rule.target === 'ACCEPT' ? 'bg-emerald-100 text-emerald-800':'bg-red-100 text-red-800']">
+                                                {{ rule.target }}
+                                            </span>
+                                        </td>
+                                        <td class="p-3 font-mono text-gray-600">{{ rule.prot }}</td>
+                                        <td class="p-3 font-mono">{{ rule.source }}</td>
+                                        <td class="p-3 font-mono">{{ rule.destination }}</td>
+                                        <td class="p-3 text-xs text-gray-500 font-mono">{{ rule.options }}</td>
+                                        <td class="p-3 text-center">
+                                            <button @click="deleteRule(rule.num)" class="text-red-500 hover:text-red-700 font-medium text-xs bg-red-50 hover:bg-red-100 px-2 py-1 rounded">
+                                                删除
+                                            </button>
+                                        </td>
+                                    </tr>
+                                    <tr v-if="fwRules.length === 0">
+                                        <td colspan="7" class="p-8 text-center text-gray-400">暂无自定义防火墙阻断规则</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </main>
+        </div>
+    </div>
+
+    <script>
+        const { createApp, ref, onMounted, watch } = Vue;
+
+        createApp({
+            setup() {
+                const currentTab = ref('monitor');
+                const rawStats = ref({ inbound_pkts: 0, inbound_bytes: 0, outbound_pkts: 0, outbound_bytes: 0 });
+                const fwRules = ref([]);
+                const fwForm = ref({ protocol: 'tcp', src: '', dst: '', dport: '', action: 'DROP' });
+
+                let chart = null;
+                let lastInBytes = 0;
+                let lastOutBytes = 0;
+                const timeData = [];
+                const inSpeedData = [];
+                const outSpeedData = [];
+
+                // 字节单位换算
+                const formatBytes = (bytes) => {
+                    if (bytes === 0) return '0 B';
+                    const k = 1024;
+                    const sizes = ['B', 'KB', 'MB', 'GB'];
+                    const i = Math.floor(Math.log(bytes) / Math.log(k));
+                    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+                };
+
+                // 初始化 ECharts
+                const initChart = () => {
+                    const chartDom = document.getElementById('trafficChart');
+                    if (!chartDom) return;
+                    chart = echarts.init(chartDom);
+                    const option = {
+                        tooltip: { trigger: 'axis' },
+                        legend: { data: ['接收速率 (Inbound)', '发送速率 (Outbound)'] },
+                        xAxis: { type: 'category', data: timeData, boundaryGap: false },
+                        yAxis: { type: 'value', name: 'KB/s' },
+                        series: [
+                            { name: '接收速率 (Inbound)', type: 'line', data: inSpeedData, smooth: true, itemStyle: { color: '#3b82f6' } },
+                            { name: '发送速率 (Outbound)', type: 'line', data: outSpeedData, smooth: true, itemStyle: { color: '#10b981' } }
+                        ]
+                    };
+                    chart.setOption(option);
+                };
+
+                // 定时拉取流量数据
+                const fetchStats = async () => {
+                    try {
+                        const res = await fetch('/api/stats');
+                        const data = await res.json();
+                        
+                        const now = new Date().toLocaleTimeString();
+                        // 计算速率差值 (KB/s)
+                        let inSpeed = lastInBytes > 0 ? (data.inbound_bytes - lastInBytes) / 1024 : 0;
+                        let outSpeed = lastOutBytes > 0 ? (data.outbound_bytes - lastOutBytes) / 1024 : 0;
+                        
+                        // 防止负数异常
+                        if(inSpeed < 0) inSpeed = 0;
+                        if(outSpeed < 0) outSpeed = 0;
+
+                        lastInBytes = data.inbound_bytes;
+                        lastOutBytes = data.outbound_bytes;
+                        rawStats.value = data;
+
+                        // 更新图表数组数据（保留最新 30 个点）
+                        if (currentTab.value === 'monitor' && chart) {
+                            if (timeData.length > 30) {
+                                timeData.shift(); inSpeedData.shift(); outSpeedData.shift();
+                            }
+                            timeData.push(now);
+                            inSpeedData.push(inSpeed.toFixed(2));
+                            outSpeedData.push(outSpeed.toFixed(2));
+                            chart.setOption({
+                                xAxis: { data: timeData },
+                                series: [{ data: inSpeedData }, { data: outSpeedData }]
+                            });
+                        }
+                    } catch (err) { console.error("读取流量数据失败:", err); }
+                };
+
+                // 刷新防火墙列表
+                const fetchRules = async () => {
+                    try {
+                        const res = await fetch('/api/firewall');
+                        const data = await res.json();
+                        if (data.status === 'success') fwRules.value = data.rules;
+                    } catch (err) { console.error("读取防火墙规则失败:", err); }
+                };
+
+                // 提交防火墙规则
+                const submitRule = async () => {
+                    try {
+                        const res = await fetch('/api/firewall', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(fwForm.value)
+                        });
+                        const data = await res.json();
+                        alert(data.message);
+                        fetchRules(); // 刷新
+                    } catch (err) { alert("配置防火墙失败"); }
+                };
+
+                // 删除防火墙规则
+                const deleteRule = async (num) => {
+                    if (!confirm(`确认要删除第 ${num} 行规则吗?`)) return;
+                    try {
+                        const res = await fetch('/api/firewall/delete', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ num })
+                        });
+                        const data = await res.json();
+                        alert(data.message);
+                        fetchRules();
+                    } catch (err) { alert("删除失败"); }
+                };
+
+                // 监视标签页切换
+                watch(currentTab, (newTab) => {
+                    if (newTab === 'monitor') { setTimeout(initChart, 50); }
+                    else if (newTab === 'firewall') { fetchRules(); }
+                });
+
+                onMounted(() => {
+                    initChart();
+                    fetchStats();
+                    setInterval(fetchStats, 1000); // 1秒定时轮询
+                    if (currentTab.value === 'firewall') fetchRules();
+                });
+
+                return { currentTab, rawStats, fwRules, fwForm, formatBytes, submitRule, deleteRule, fetchRules };
+            }
+        }).mount('#app');
+    </script>
+</body>
+</html>
